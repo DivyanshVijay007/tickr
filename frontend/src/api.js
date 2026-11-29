@@ -15,10 +15,28 @@ api.interceptors.request.use((cfg) => {
   return cfg;
 });
 
+// Render's free plan puts services to sleep; while one wakes up Render answers
+// 502/503/504. Safe requests (GETs and login) are retried a few times so the
+// user just sees a slower load instead of an error.
+const WAKE_STATUSES = [502, 503, 504];
+const MAX_RETRIES = 4;
+function shouldRetry(err) {
+  const cfg = err.config;
+  if (!cfg) return false;
+  const safe = cfg.method === 'get' || /\/auth\/login$/.test(cfg.url || '');
+  const waking = WAKE_STATUSES.includes(err.response?.status) || err.message === 'Network Error';
+  return safe && waking && (cfg.__retries || 0) < MAX_RETRIES;
+}
+
 // Token expired or invalid -> back to login
 api.interceptors.response.use(
   (res) => res,
-  (err) => {
+  async (err) => {
+    if (shouldRetry(err)) {
+      err.config.__retries = (err.config.__retries || 0) + 1;
+      await new Promise((r) => setTimeout(r, 5000));
+      return api.request(err.config);
+    }
     const url = err.config?.url || '';
     if (err.response?.status === 401 && !/\/auth\/(login|register)/.test(url)) {
       localStorage.removeItem(TOKEN_KEY);
