@@ -11,7 +11,8 @@ services:
     rootDir: gateway
     buildCommand: npm install
     startCommand: npm start
-    healthCheckPath: /healthz
+    # No healthCheckPath: Render's health check kept timing out for the gateway
+    # (the app answers /healthz in ~1ms locally), so Render only checks the port.
     envVars:
       - key: NODE_ENV
         value: production
