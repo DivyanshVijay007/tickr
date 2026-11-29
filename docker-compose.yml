@@ -1,0 +1,86 @@
+# OPTIONAL: runs everything (MongoDB, RabbitMQ, MailHog + 5 services) in Docker.
+# Not needed for normal development - `npm run dev` with cloud services works without Docker.
+#   docker compose up --build
+#   App:      run the frontend with `npm run dev --prefix frontend`
+#   RabbitMQ: http://localhost:15672 (guest / guest)
+#   MailHog:  http://localhost:8025  (fake inbox)
+x-common: &common
+  MONGO_URI: mongodb://mongo:27017
+  RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+  GATEWAY_SECRET: dev-gateway-secret
+  INTERNAL_API_KEY: dev-internal-key
+  NODE_ENV: production
+
+x-node: &node
+  image: node:20-alpine
+  working_dir: /app
+  command: sh -c "npm install --omit=dev && npm start"
+  restart: unless-stopped
+  depends_on: [mongo, rabbitmq]
+
+services:
+  mongo:
+    image: mongo:7
+    ports: ["27017:27017"]
+    volumes: [mongo-data:/data/db]
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports: ["5672:5672", "15672:15672"]
+
+  mailhog:
+    image: mailhog/mailhog
+    ports: ["1025:1025", "8025:8025"]
+
+  gateway:
+    <<: *node
+    volumes: [./gateway:/app]
+    ports: ["4000:4000"]
+    environment:
+      PORT: 4000
+      JWT_SECRET: dev-jwt-secret
+      GATEWAY_SECRET: dev-gateway-secret
+      FRONTEND_URL: http://localhost:5173
+      AUTH_URL: http://auth:4001
+      CORE_URL: http://core:4002
+      INVOICE_URL: http://invoice:4003
+      NOTIFICATION_URL: http://notification:4004
+      NODE_ENV: production
+
+  auth:
+    <<: *node
+    volumes: [./auth-service:/app]
+    environment:
+      <<: *common
+      PORT: 4001
+      JWT_SECRET: dev-jwt-secret
+
+  core:
+    <<: *node
+    volumes: [./core-service:/app]
+    environment:
+      <<: *common
+      PORT: 4002
+
+  invoice:
+    <<: *node
+    volumes: [./invoice-service:/app]
+    environment:
+      <<: *common
+      PORT: 4003
+      CORE_URL: http://core:4002
+      AUTH_URL: http://auth:4001
+      PUBLIC_BASE_URL: http://localhost:4000
+
+  notification:
+    <<: *node
+    volumes: [./notification-service:/app]
+    environment:
+      <<: *common
+      PORT: 4004
+      SMTP_HOST: mailhog
+      SMTP_PORT: 1025
+      APP_URL: http://localhost:5173
+
+volumes:
+  mongo-data:

@@ -1,0 +1,135 @@
+# Render Blueprint - deploys the 5 backend services as free web services.
+# Render dashboard -> New -> Blueprint -> pick this repo.
+# Values marked `sync: false` are asked for once in the dashboard.
+# After the first deploy, fill each *_URL with the services' real
+# https://<name>.onrender.com addresses and redeploy.
+services:
+  - type: web
+    name: tickr-gateway
+    runtime: node
+    plan: free
+    rootDir: gateway
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        sync: false
+      - key: GATEWAY_SECRET
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: AUTH_URL
+        sync: false
+      - key: CORE_URL
+        sync: false
+      - key: INVOICE_URL
+        sync: false
+      - key: NOTIFICATION_URL
+        sync: false
+
+  - type: web
+    name: tickr-auth
+    runtime: node
+    plan: free
+    rootDir: auth-service
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: RABBITMQ_URL
+        sync: false
+      - key: GATEWAY_SECRET
+        sync: false
+      - key: INTERNAL_API_KEY
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRES_IN
+        value: 1d
+
+  - type: web
+    name: tickr-core
+    runtime: node
+    plan: free
+    rootDir: core-service
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: RABBITMQ_URL
+        sync: false
+      - key: GATEWAY_SECRET
+        sync: false
+      - key: INTERNAL_API_KEY
+        sync: false
+
+  - type: web
+    name: tickr-invoice
+    runtime: node
+    plan: free
+    rootDir: invoice-service
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: RABBITMQ_URL
+        sync: false
+      - key: GATEWAY_SECRET
+        sync: false
+      - key: INTERNAL_API_KEY
+        sync: false
+      - key: CORE_URL
+        sync: false
+      - key: AUTH_URL
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: OVERDUE_CRON
+        value: "0 9 * * *"
+
+  - type: web
+    name: tickr-notification
+    runtime: node
+    plan: free
+    rootDir: notification-service
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: RABBITMQ_URL
+        sync: false
+      - key: GATEWAY_SECRET
+        sync: false
+      - key: INTERNAL_API_KEY
+        sync: false
+      - key: SMTP_HOST
+        value: sandbox.smtp.mailtrap.io
+      - key: SMTP_PORT
+        value: "2525"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        value: "Tickr <no-reply@tickr.app>"
+      - key: APP_URL
+        sync: false
