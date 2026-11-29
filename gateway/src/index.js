@@ -42,7 +42,7 @@ app.use((req, res, next) => {
   res.setHeader('x-request-id', req.id);
   next();
 });
-app.use(pinoHttp({ logger, genReqId: (req) => req.id, autoLogging: { ignore: (req) => req.url === '/health' } }));
+app.use(pinoHttp({ logger, genReqId: (req) => req.id, autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/healthz' } }));
 
 // --- strip spoofable headers ---------------------------------------------
 // A client must never be able to set these itself.
@@ -57,6 +57,11 @@ app.use((req, res, next) => {
   if (req.path.toLowerCase().includes('/internal')) return res.status(404).json({ error: { message: 'Not found' } });
   next();
 });
+
+// --- liveness: instant, used by Render's health check. It must not wait on
+// other services: on the free plan they may be asleep, and a slow check makes
+// Render mark the gateway unhealthy and stop routing traffic to it.
+app.get('/healthz', (req, res) => res.json({ gateway: 'ok' }));
 
 // --- health: also pings every service (handy to wake Render free instances)
 app.get('/health', async (req, res) => {
