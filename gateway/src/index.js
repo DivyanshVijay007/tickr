@@ -66,13 +66,19 @@ app.get('/healthz', (req, res) => res.json({ gateway: 'ok' }));
 // --- health: also pings every service (handy to wake Render free instances)
 app.get('/health', async (req, res) => {
   const entries = await Promise.all(
+    // A sleeping Render service first answers with an error page while it
+    // wakes up, so keep asking (up to ~60s) until it really responds.
     Object.entries(config.services).map(async ([name, url]) => {
-      try {
-        const r = await fetch(`${url}/health`, { signal: AbortSignal.timeout(60000) });
-        const body = await r.json();
-        return [name, r.ok ? body : { status: 'error' }];
-      } catch {
-        return [name, { status: 'down' }];
+      const deadline = Date.now() + 60000;
+      while (true) {
+        try {
+          const r = await fetch(`${url}/health`, { signal: AbortSignal.timeout(30000) });
+          if (r.ok) return [name, await r.json()];
+        } catch {
+          // still waking up
+        }
+        if (Date.now() > deadline) return [name, { status: 'down' }];
+        await new Promise((resolve) => setTimeout(resolve, 3000));
       }
     }),
   );
