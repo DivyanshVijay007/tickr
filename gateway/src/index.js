@@ -31,9 +31,17 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(
   cors({
     origin: (origin, cb) => cb(null, !origin || config.frontendUrls.includes(origin) || /^http:\/\/localhost:\d+$/.test(origin)),
-    exposedHeaders: ['x-request-id', 'content-disposition'],
+    exposedHeaders: ['x-request-id', 'content-disposition', 'x-served-by'],
   }),
 );
+
+// --- which gateway instance answered --------------------------------------
+// With several gateway copies behind nginx (docker-compose), this header shows
+// the load balancer spreading requests across them.
+app.use((req, res, next) => {
+  res.setHeader('x-served-by', config.instanceName);
+  next();
+});
 
 // --- request id + logging ------------------------------------------------
 app.use((req, res, next) => {
@@ -61,7 +69,7 @@ app.use((req, res, next) => {
 // --- liveness: instant, used by Render's health check. It must not wait on
 // other services: on the free plan they may be asleep, and a slow check makes
 // Render mark the gateway unhealthy and stop routing traffic to it.
-app.get('/healthz', (req, res) => res.json({ gateway: 'ok' }));
+app.get('/healthz', (req, res) => res.json({ gateway: 'ok', instance: config.instanceName }));
 
 // --- health: also pings every service (handy to wake Render free instances)
 app.get('/health', async (req, res) => {
@@ -84,7 +92,7 @@ app.get('/health', async (req, res) => {
   );
   const services = Object.fromEntries(entries);
   const allOk = Object.values(services).every((s) => s.status === 'ok');
-  res.status(allOk ? 200 : 503).json({ gateway: 'ok', services });
+  res.status(allOk ? 200 : 503).json({ gateway: 'ok', instance: config.instanceName, services });
 });
 
 // --- rate limiting ----------------------------------------------------------
@@ -149,4 +157,4 @@ app.use(proxyTo(config.services.notification, ['/api/notifications']));
 app.get('/', (req, res) => res.json({ name: 'Tickr API Gateway', health: '/health' }));
 app.use((req, res) => res.status(404).json({ error: { message: 'Not found' } }));
 
-app.listen(config.port, () => logger.info(`gateway listening on :${config.port}`));
+app.listen(config.port, () => logger.info(`gateway ${config.instanceName} listening on :${config.port}`));

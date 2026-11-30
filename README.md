@@ -83,6 +83,7 @@ Every message has the shape `{ eventId, type, occurredAt, data }`. Messages are 
 | Auth | JWT (verified only at the gateway) + bcrypt password hashing |
 | PDF / scheduling / email | PDFKit, node-cron, Nodemailer (Mailtrap sandbox) |
 | Hosting | Vercel (frontend), Render (5 services) |
+| Containers / load balancing | Docker (a Dockerfile per service), docker-compose, nginx (round-robin load balancer over 2 gateway instances) |
 
 ---
 
@@ -210,6 +211,61 @@ This creates 3 clients, 5 projects, about 25 time entries over 6 weeks, and invo
 
 ---
 
+## Run with Docker + nginx load balancer
+
+Every service has its own `Dockerfile`, and `docker-compose.yml` starts the whole system on one machine,
+with **nginx load balancing two API gateway instances**. No cloud accounts are needed: MongoDB,
+RabbitMQ and a fake inbox (MailHog) run as containers too. You need [Docker Desktop](https://www.docker.com/products/docker-desktop/).
+
+```bash
+npm run docker:up        # = docker compose up --build -d   (first build takes a few minutes)
+```
+
+| Open | What |
+|---|---|
+| http://localhost:8080 | **The app, through nginx** |
+| http://localhost:8080/health | Health of every service (answered by one of the gateways) |
+| http://localhost:8025 | MailHog: every email the app sends |
+| http://localhost:15672 | RabbitMQ management UI (`guest` / `guest`) |
+
+Load demo data into the Docker setup: `SEED_API_URL=http://localhost:8080 npm run seed`
+
+```mermaid
+flowchart LR
+    B[Browser] -->|:8080| N[nginx<br/>load balancer +<br/>React frontend]
+    N -->|round-robin| G1[gateway-1]
+    N -->|round-robin| G2[gateway-2]
+    G1 & G2 --> A[auth] & C[core] & I[invoice] & NO[notification]
+    A & C & I & NO --- M[(MongoDB)]
+    A & C & I & NO -.- R{{RabbitMQ}}
+    NO --> MH[MailHog]
+```
+
+**How the load balancer works** (`nginx/nginx.conf`)
+- nginx is the **only container published to the host** (port 8080). Gateways and services are reachable only inside the Docker network, so every request goes through the load balancer.
+- `upstream gateway_pool` lists `gateway1` and `gateway2`. The default algorithm is **round-robin**: requests alternate between them. (`least_conn` or `ip_hash` are one-line alternatives.)
+- **Failover:** `max_fails=3 fail_timeout=30s` takes a failing gateway out of rotation for 30s, and `proxy_next_upstream` retries a failed request on the other gateway (never for POSTs, so nothing is created twice).
+- The gateways are **stateless** (the JWT carries the user), so any gateway can serve any request. That is what makes them safe to load balance.
+- nginx also **serves the built React app**, so the browser talks to a single origin.
+
+**See it working**
+```bash
+npm run lb:demo          # 10 requests -> prints which gateway answered each one
+```
+Every response carries `x-served-by: gateway-1|gateway-2` (set by the gateway) and `X-Upstream` (set by nginx),
+also visible in the browser's DevTools → Network tab. To show failover, stop one gateway and run the demo again:
+```bash
+docker compose stop gateway2   # all traffic now goes to gateway-1, the app keeps working
+docker compose start gateway2
+```
+
+Stop everything with `npm run docker:down` (add `-v` to `docker compose down -v` to also delete the database volume).
+
+> The live deployment (Render + Vercel) does not use nginx: Render's own load balancer sits in front of each
+> service there. The Docker setup is how the system runs self-hosted, and how the load balancing is demonstrated.
+
+---
+
 ## Demo walkthrough
 
 1. **Register** a new account. The welcome email appears in **Mailtrap**.
@@ -243,7 +299,7 @@ This creates 3 clients, 5 projects, about 25 time entries over 6 weeks, and invo
 
 > ⚠️ **Render free instances sleep after 15 minutes of inactivity.** About 2 minutes before a demo, open `https://<your-gateway>.onrender.com/health`. It pings and wakes up every service.
 
-**Optional:** `docker compose up --build` runs MongoDB, RabbitMQ, MailHog and all 5 services locally if Docker is installed.
+**Optional:** see [Run with Docker + nginx load balancer](#run-with-docker--nginx-load-balancer) to run everything in containers behind nginx.
 
 ---
 
@@ -334,9 +390,10 @@ tickr/
 │       ├── models/          # Mongoose schemas
 │       └── routes/ …
 ├── frontend/                # React app
-├── scripts/                 # setup-env, install-all, seed
+├── nginx/                   # load balancer: nginx.conf + Dockerfile (also serves the frontend)
+├── scripts/                 # setup-env, install-all, seed, lb-demo
 ├── render.yaml              # Render blueprint
-└── docker-compose.yml       # optional local Docker setup
+└── docker-compose.yml       # Docker setup: nginx + 2 gateways + services + Mongo/RabbitMQ/MailHog
 ```
 The files in `src/lib` are intentionally **copied into each service** rather than shared. Each service is deployed on its own, so it cannot import from a sibling folder.
 

@@ -1,86 +1,133 @@
-# OPTIONAL: runs everything (MongoDB, RabbitMQ, MailHog + 5 services) in Docker.
-# Not needed for normal development - `npm run dev` with cloud services works without Docker.
-#   docker compose up --build
-#   App:      run the frontend with `npm run dev --prefix frontend`
-#   RabbitMQ: http://localhost:15672 (guest / guest)
-#   MailHog:  http://localhost:8025  (fake inbox)
-x-common: &common
-  MONGO_URI: mongodb://mongo:27017
-  RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+# Tickr in Docker: the whole system on one machine, with an nginx load balancer.
+#
+#   docker compose up --build        (first run takes a few minutes)
+#
+#   App (via nginx):  http://localhost:8080      <- open this
+#   RabbitMQ UI:      http://localhost:15672     (guest / guest)
+#   MailHog inbox:    http://localhost:8025      (every email lands here)
+#
+# Request flow:
+#   browser -> nginx :8080 -> [gateway1 | gateway2] (round-robin) -> auth / core / invoice / notification
+#
+# Only nginx is published to the host: the gateways and services are reachable
+# only inside the Docker network, so all traffic goes through the load balancer.
+# Uses local MongoDB / RabbitMQ / MailHog containers, so no cloud accounts or
+# secrets are needed (the dev secrets below are for local use only).
+
+x-secrets: &secrets
   GATEWAY_SECRET: dev-gateway-secret
   INTERNAL_API_KEY: dev-internal-key
   NODE_ENV: production
 
-x-node: &node
-  image: node:20-alpine
-  working_dir: /app
-  command: sh -c "npm install --omit=dev && npm start"
+x-service-env: &service-env
+  <<: *secrets
+  MONGO_URI: mongodb://mongo:27017
+  RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+
+x-service: &service
   restart: unless-stopped
-  depends_on: [mongo, rabbitmq]
+  depends_on:
+    mongo: { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+
+x-gateway: &gateway
+  build: ./gateway
+  restart: unless-stopped
+  depends_on: [auth, core, invoice, notification]
+
+x-gateway-env: &gateway-env
+  <<: *secrets
+  PORT: 4000
+  JWT_SECRET: dev-jwt-secret
+  FRONTEND_URL: http://localhost:8080
+  AUTH_URL: http://auth:4001
+  CORE_URL: http://core:4002
+  INVOICE_URL: http://invoice:4003
+  NOTIFICATION_URL: http://notification:4004
 
 services:
-  mongo:
-    image: mongo:7
-    ports: ["27017:27017"]
-    volumes: [mongo-data:/data/db]
+  # ---------------------------------------------------------------- load balancer
+  nginx:
+    build:
+      context: .                     # repo root: the image also builds the frontend
+      dockerfile: nginx/Dockerfile
+    ports: ["8080:80"]
+    restart: unless-stopped
+    depends_on: [gateway1, gateway2]
 
-  rabbitmq:
-    image: rabbitmq:3-management
-    ports: ["5672:5672", "15672:15672"]
-
-  mailhog:
-    image: mailhog/mailhog
-    ports: ["1025:1025", "8025:8025"]
-
-  gateway:
-    <<: *node
-    volumes: [./gateway:/app]
-    ports: ["4000:4000"]
+  # ------------------------------------------------- API gateway (2 instances)
+  gateway1:
+    <<: *gateway
     environment:
-      PORT: 4000
-      JWT_SECRET: dev-jwt-secret
-      GATEWAY_SECRET: dev-gateway-secret
-      FRONTEND_URL: http://localhost:5173
-      AUTH_URL: http://auth:4001
-      CORE_URL: http://core:4002
-      INVOICE_URL: http://invoice:4003
-      NOTIFICATION_URL: http://notification:4004
-      NODE_ENV: production
+      <<: *gateway-env
+      INSTANCE_NAME: gateway-1
 
+  gateway2:
+    <<: *gateway
+    environment:
+      <<: *gateway-env
+      INSTANCE_NAME: gateway-2
+
+  # ---------------------------------------------------------------- services
   auth:
-    <<: *node
-    volumes: [./auth-service:/app]
+    <<: *service
+    build: ./auth-service
     environment:
-      <<: *common
+      <<: *service-env
       PORT: 4001
       JWT_SECRET: dev-jwt-secret
 
   core:
-    <<: *node
-    volumes: [./core-service:/app]
+    <<: *service
+    build: ./core-service
     environment:
-      <<: *common
+      <<: *service-env
       PORT: 4002
 
   invoice:
-    <<: *node
-    volumes: [./invoice-service:/app]
+    <<: *service
+    build: ./invoice-service
     environment:
-      <<: *common
+      <<: *service-env
       PORT: 4003
       CORE_URL: http://core:4002
       AUTH_URL: http://auth:4001
-      PUBLIC_BASE_URL: http://localhost:4000
+      PUBLIC_BASE_URL: http://localhost:8080   # public PDF links go through nginx
 
   notification:
-    <<: *node
-    volumes: [./notification-service:/app]
+    <<: *service
+    build: ./notification-service
     environment:
-      <<: *common
+      <<: *service-env
       PORT: 4004
       SMTP_HOST: mailhog
       SMTP_PORT: 1025
-      APP_URL: http://localhost:5173
+      SMTP_MIN_INTERVAL_MS: 0                 # MailHog has no rate limit
+      APP_URL: http://localhost:8080
+
+  # ---------------------------------------------------------------- infrastructure
+  mongo:
+    image: mongo:7
+    ports: ["27017:27017"]
+    volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  mailhog:
+    image: mailhog/mailhog
+    ports: ["8025:8025"]
 
 volumes:
   mongo-data:

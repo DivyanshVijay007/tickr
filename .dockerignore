@@ -1,0 +1,8 @@
+# Build context for nginx/Dockerfile is the repo root
+**/node_modules
+**/dist
+**/.env
+.env.shared
+deploy-values.txt
+.git
+.claude

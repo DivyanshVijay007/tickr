@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { hostname } from 'node:os';
 
 function required(name) {
   const value = process.env[name];
@@ -11,6 +12,8 @@ function required(name) {
 
 export const config = {
   serviceName: 'gateway',
+  // Name shown in the x-served-by header (e.g. gateway-1 / gateway-2 behind nginx)
+  instanceName: process.env.INSTANCE_NAME || process.env.RENDER_INSTANCE_ID || hostname(),
   port: Number(process.env.PORT || 4000),
   logLevel: process.env.LOG_LEVEL || 'info',
   jwtSecret: required('JWT_SECRET'),
