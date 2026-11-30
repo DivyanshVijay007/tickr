@@ -1,15 +1,14 @@
-# core-service - production image
+# Small production image for one Tickr microservice.
 FROM node:20-alpine
 WORKDIR /app
 ENV NODE_ENV=production
 
-# Install dependencies first: this layer is cached until package*.json changes
+# Install dependencies first (cached until package*.json changes)
 COPY package*.json ./
 RUN npm ci --omit=dev
 
 COPY src ./src
 
-# Run as the unprivileged "node" user instead of root
+# Run as the unprivileged "node" user, not root
 USER node
-EXPOSE 4002
 CMD ["node", "src/index.js"]

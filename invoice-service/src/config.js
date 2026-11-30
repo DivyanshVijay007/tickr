@@ -21,5 +21,7 @@ export const config = {
   coreUrl: process.env.CORE_URL || 'http://localhost:4002',
   authUrl: process.env.AUTH_URL || 'http://localhost:4001',
   publicBaseUrl: (process.env.PUBLIC_BASE_URL || 'http://localhost:4000').replace(/\/$/, ''),
+  redisUrl: process.env.REDIS_URL || '',
+  kafkaBrokers: (process.env.KAFKA_BROKERS || '').split(',').map((b) => b.trim()).filter(Boolean),
   overdueCron: process.env.OVERDUE_CRON || '0 9 * * *',
 };

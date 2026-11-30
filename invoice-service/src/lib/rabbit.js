@@ -7,6 +7,7 @@ import amqp from 'amqplib';
 import { randomUUID } from 'node:crypto';
 import { config } from '../config.js';
 import { logger } from './logger.js';
+import { streamEvent } from './kafka.js';
 
 export const EXCHANGE = 'freelance.events';
 const RETRY_MS = 5000;
@@ -52,6 +53,7 @@ export async function connectRabbit() {
 /** Publish an event. Returns false (and logs) if RabbitMQ is not connected. */
 export function publish(type, data) {
   const event = { eventId: randomUUID(), type, occurredAt: new Date().toISOString(), data };
+  streamEvent(event); // also kept in the Kafka event log (no-op when Kafka is off)
   if (!channel) {
     // A production system would use the "transactional outbox" pattern here
     // so events are never lost while the broker is down (future work).

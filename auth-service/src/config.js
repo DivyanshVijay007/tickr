@@ -18,6 +18,7 @@ export const config = {
   gatewaySecret: required('GATEWAY_SECRET'),
   internalKey: required('INTERNAL_API_KEY'),
   logLevel: process.env.LOG_LEVEL || 'info',
+  kafkaBrokers: (process.env.KAFKA_BROKERS || '').split(',').map((b) => b.trim()).filter(Boolean),
   jwtSecret: required('JWT_SECRET'),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '1d',
 };

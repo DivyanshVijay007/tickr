@@ -1,28 +1,35 @@
-# Tickr in Docker: the whole system on one machine, with an nginx load balancer.
+# Tickr - the WHOLE system in Docker with one command:
 #
-#   docker compose up --build        (first run takes a few minutes)
+#     docker compose up --build        (first time: ~3-5 min to build)
+#     npm run seed:docker              (optional: demo data)
 #
-#   App (via nginx):  http://localhost:8080      <- open this
-#   RabbitMQ UI:      http://localhost:15672     (guest / guest)
-#   MailHog inbox:    http://localhost:8025      (every email lands here)
+# Open:
+#   App (nginx)          http://localhost:8080      demo@tickr.app / Demo@1234
+#   RabbitMQ UI          http://localhost:15672     guest / guest
+#   Kafka UI             http://localhost:8090
+#   MailHog (emails)     http://localhost:8025
 #
-# Request flow:
-#   browser -> nginx :8080 -> [gateway1 | gateway2] (round-robin) -> auth / core / invoice / notification
+# Architecture:
+#   browser -> nginx :8080 -> gateway-1 | gateway-2   (load balanced)
+#   gateways -> auth, invoice, notification, activity
+#   gateways + invoice -> nginx :8002 -> core-1 | core-2   (load balanced)
+#   events: RabbitMQ (work queues) + Kafka (event log -> activity feed)
+#   cache:  Redis (dashboard numbers)
 #
-# Only nginx is published to the host: the gateways and services are reachable
-# only inside the Docker network, so all traffic goes through the load balancer.
-# Uses local MongoDB / RabbitMQ / MailHog containers, so no cloud accounts or
-# secrets are needed (the dev secrets below are for local use only).
+# Everything here is LOCAL: its own MongoDB, RabbitMQ, Kafka, Redis and a fake
+# mail inbox. The secrets below are dev-only values, never used in production.
 
 x-secrets: &secrets
-  GATEWAY_SECRET: dev-gateway-secret
-  INTERNAL_API_KEY: dev-internal-key
   NODE_ENV: production
+  GATEWAY_SECRET: docker-dev-gateway-secret
+  INTERNAL_API_KEY: docker-dev-internal-key
+  LOG_LEVEL: info
 
-x-service-env: &service-env
+x-backend: &backend
   <<: *secrets
   MONGO_URI: mongodb://mongo:27017
   RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+  KAFKA_BROKERS: kafka:9092
 
 x-service: &service
   restart: unless-stopped
@@ -30,86 +37,12 @@ x-service: &service
     mongo: { condition: service_healthy }
     rabbitmq: { condition: service_healthy }
 
-x-gateway: &gateway
-  build: ./gateway
-  restart: unless-stopped
-  depends_on: [auth, core, invoice, notification]
-
-x-gateway-env: &gateway-env
-  <<: *secrets
-  PORT: 4000
-  JWT_SECRET: dev-jwt-secret
-  FRONTEND_URL: http://localhost:8080
-  AUTH_URL: http://auth:4001
-  CORE_URL: http://core:4002
-  INVOICE_URL: http://invoice:4003
-  NOTIFICATION_URL: http://notification:4004
-
 services:
-  # ---------------------------------------------------------------- load balancer
-  nginx:
-    build:
-      context: .                     # repo root: the image also builds the frontend
-      dockerfile: nginx/Dockerfile
-    ports: ["8080:80"]
-    restart: unless-stopped
-    depends_on: [gateway1, gateway2]
-
-  # ------------------------------------------------- API gateway (2 instances)
-  gateway1:
-    <<: *gateway
-    environment:
-      <<: *gateway-env
-      INSTANCE_NAME: gateway-1
-
-  gateway2:
-    <<: *gateway
-    environment:
-      <<: *gateway-env
-      INSTANCE_NAME: gateway-2
-
-  # ---------------------------------------------------------------- services
-  auth:
-    <<: *service
-    build: ./auth-service
-    environment:
-      <<: *service-env
-      PORT: 4001
-      JWT_SECRET: dev-jwt-secret
-
-  core:
-    <<: *service
-    build: ./core-service
-    environment:
-      <<: *service-env
-      PORT: 4002
-
-  invoice:
-    <<: *service
-    build: ./invoice-service
-    environment:
-      <<: *service-env
-      PORT: 4003
-      CORE_URL: http://core:4002
-      AUTH_URL: http://auth:4001
-      PUBLIC_BASE_URL: http://localhost:8080   # public PDF links go through nginx
-
-  notification:
-    <<: *service
-    build: ./notification-service
-    environment:
-      <<: *service-env
-      PORT: 4004
-      SMTP_HOST: mailhog
-      SMTP_PORT: 1025
-      SMTP_MIN_INTERVAL_MS: 0                 # MailHog has no rate limit
-      APP_URL: http://localhost:8080
-
-  # ---------------------------------------------------------------- infrastructure
+  # ------------------------------------------------------------ infrastructure
   mongo:
     image: mongo:7
-    ports: ["27017:27017"]
     volumes: [mongo-data:/data/db]
+    ports: ["27018:27017"] # 27018 on the Mac, so it never clashes with a local MongoDB
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
       interval: 5s
@@ -117,17 +50,133 @@ services:
       retries: 20
 
   rabbitmq:
-    image: rabbitmq:3-management
-    ports: ["5672:5672", "15672:15672"]
+    image: rabbitmq:3.13-management
+    ports: ["15672:15672"]
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 10s
-      retries: 20
+      retries: 30
+
+  kafka:
+    # Single Kafka broker in KRaft mode (no ZooKeeper needed)
+    image: apache/kafka:3.8.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+    ports: ["9094:9094"]
+    volumes: [kafka-data:/var/lib/kafka/data]
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    environment:
+      KAFKA_CLUSTERS_0_NAME: tickr
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    ports: ["8090:8080"]
+    depends_on: [kafka]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"] # pure cache, no persistence
 
   mailhog:
-    image: mailhog/mailhog
+    # Fake SMTP server: catches every email, view them at http://localhost:8025
+    image: mailhog/mailhog:v1.0.1
     ports: ["8025:8025"]
+
+  # ------------------------------------------------------------ load balancer
+  nginx:
+    build: { context: ., dockerfile: nginx/Dockerfile }
+    ports: ["8080:80"]
+    restart: unless-stopped
+    depends_on: [gateway-1, gateway-2, core-1, core-2]
+
+  # ------------------------------------------------------------ gateways (x2)
+  gateway-1: &gateway
+    build: ./gateway
+    restart: unless-stopped
+    environment: &gateway-env
+      <<: *secrets
+      INSTANCE_NAME: gateway-1
+      PORT: 4000
+      JWT_SECRET: docker-dev-jwt-secret
+      FRONTEND_URL: http://localhost:8080
+      AUTH_URL: http://auth:4001
+      CORE_URL: http://nginx:8002 # core goes through the load balancer
+      INVOICE_URL: http://invoice:4003
+      NOTIFICATION_URL: http://notification:4004
+      ACTIVITY_URL: http://activity:4005
+
+  gateway-2:
+    <<: *gateway
+    environment:
+      <<: *gateway-env
+      INSTANCE_NAME: gateway-2
+
+  # ------------------------------------------------------------ services
+  auth:
+    <<: *service
+    build: ./auth-service
+    environment:
+      <<: *backend
+      PORT: 4001
+      JWT_SECRET: docker-dev-jwt-secret
+
+  core-1: &core
+    <<: *service
+    build: ./core-service
+    environment:
+      <<: *backend
+      INSTANCE_NAME: core-1
+      PORT: 4002
+
+  core-2:
+    <<: *core
+    environment:
+      <<: *backend
+      INSTANCE_NAME: core-2
+      PORT: 4002
+
+  invoice:
+    <<: *service
+    build: ./invoice-service
+    environment:
+      <<: *backend
+      PORT: 4003
+      CORE_URL: http://nginx:8002
+      AUTH_URL: http://auth:4001
+      PUBLIC_BASE_URL: http://localhost:8080
+      REDIS_URL: redis://redis:6379
+
+  notification:
+    <<: *service
+    build: ./notification-service
+    environment:
+      <<: *backend
+      PORT: 4004
+      SMTP_HOST: mailhog
+      SMTP_PORT: 1025
+      SMTP_MIN_INTERVAL_MS: 0 # MailHog has no rate limit
+      APP_URL: http://localhost:8080
+
+  activity:
+    <<: *service
+    build: ./activity-service
+    environment:
+      <<: *backend
+      PORT: 4005
 
 volumes:
   mongo-data:
+  kafka-data:

@@ -13,6 +13,13 @@ export function createApp() {
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet({ crossOriginResourcePolicy: false }));
+  // Which copy answered? (set INSTANCE_NAME when running several replicas,
+  // e.g. core-1 / core-2 behind the nginx load balancer)
+  const instance = process.env.INSTANCE_NAME || config.serviceName;
+  app.use((req, res, next) => {
+    res.setHeader('x-served-by', instance);
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
   app.use(requestId);
   app.use(
@@ -24,7 +31,7 @@ export function createApp() {
   );
 
   app.get('/health', (req, res) => {
-    res.json({ status: 'ok', service: config.serviceName, db: dbStatus(), rabbit: rabbitStatus() });
+    res.json({ status: 'ok', service: config.serviceName, instance, db: dbStatus(), rabbit: rabbitStatus() });
   });
   return app;
 }

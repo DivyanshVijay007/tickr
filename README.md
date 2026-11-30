@@ -6,7 +6,7 @@ Tickr is a full-stack web app for freelancers. You log hours against clients and
 
 **The problem it solves:** freelancers usually keep time and invoices in separate tools or spreadsheets. Hours get forgotten, billed twice, or invoiced weeks late, and overdue payments are chased by hand. Tickr **locks every time entry once it is invoiced**, so each hour is billed exactly once. It sends emails automatically and flags overdue invoices every day.
 
-**Technically**, it is built as **event-driven microservices**: an API gateway, a separate database for each service, and asynchronous messaging over **RabbitMQ**.
+**Technically**, it is built as **event-driven microservices**: an API gateway, a separate database for each service, and asynchronous messaging over **RabbitMQ**. The full Docker setup adds an **nginx load balancer** (2 gateways, 2 core-service copies), **Kafka** as an event log feeding an activity service, and a **Redis** cache.
 
 ---
 
@@ -16,12 +16,13 @@ Tickr is a full-stack web app for freelancers. You log hours against clients and
 3. [Features](#features)
 4. [How the key parts work](#how-the-key-parts-work)
 5. [Run it locally](#run-it-locally)
-6. [Demo walkthrough](#demo-walkthrough)
-7. [Deployment](#deployment)
-8. [API reference](#api-reference)
-9. [Data models](#data-models)
-10. [Project structure](#project-structure)
-11. [Future work](#future-work)
+6. [Run the full stack in Docker (nginx, Kafka, Redis)](#run-the-full-stack-in-docker-nginx-kafka-redis)
+7. [Demo walkthrough](#demo-walkthrough)
+8. [Deployment](#deployment)
+9. [API reference](#api-reference)
+10. [Data models](#data-models)
+11. [Project structure](#project-structure)
+12. [Future work](#future-work)
 
 ---
 
@@ -55,6 +56,7 @@ flowchart TB
 | **core-service** | 4002 | Clients, projects, time entries, live timer. Locks and unlocks entries for invoices | `tickr_core` |
 | **invoice-service** | 4003 | Invoice creation, numbering, totals, PDF, state machine, overdue cron, dashboard stats | `tickr_invoice` |
 | **notification-service** | 4004 | Consumes events, sends emails with retries, keeps an email log | `tickr_notification` |
+| **activity-service** *(Docker setup)* | 4005 | Reads every event from the Kafka topic `tickr.activity` and builds each user's activity feed | `tickr_activity` |
 
 ### Events (RabbitMQ topic exchange `freelance.events`)
 
@@ -78,12 +80,13 @@ Every message has the shape `{ eventId, type, occurredAt, data }`. Messages are 
 | Frontend | React 18, Vite, React Router, Tailwind CSS 4, Recharts, axios, react-hot-toast, lucide-react |
 | Backend | Node.js 20+, Express 5, Mongoose 8, zod (validation), pino (structured logs), helmet |
 | Gateway | http-proxy-middleware, jsonwebtoken, express-rate-limit, cors |
-| Messaging | RabbitMQ (amqplib) via CloudAMQP |
+| Messaging | RabbitMQ (amqplib) via CloudAMQP; Kafka (kafkajs) event log in the Docker setup |
+| Cache | Redis (node-redis) for dashboard numbers, Docker setup |
+| Load balancing / containers | nginx (round-robin + least_conn), Docker, Docker Compose |
 | Database | MongoDB Atlas, with one database per service |
 | Auth | JWT (verified only at the gateway) + bcrypt password hashing |
 | PDF / scheduling / email | PDFKit, node-cron, Nodemailer (Mailtrap sandbox) |
 | Hosting | Vercel (frontend), Render (5 services) |
-| Containers / load balancing | Docker (a Dockerfile per service), docker-compose, nginx (round-robin load balancer over 2 gateway instances) |
 
 ---
 
@@ -175,7 +178,7 @@ Totals are always calculated by the server (`invoice-service/src/services/calc.j
 
 ## Run it locally
 
-You need **Node.js 20+**. Docker is **not** required: the app uses free cloud services.
+You need **Node.js 20+**. This way uses free cloud services; for the all-local Docker way see [below](#run-the-full-stack-in-docker-nginx-kafka-redis).
 
 ### 1. Create the free accounts (≈10 minutes)
 
@@ -211,58 +214,61 @@ This creates 3 clients, 5 projects, about 25 time entries over 6 weeks, and invo
 
 ---
 
-## Run with Docker + nginx load balancer
+## Run the full stack in Docker (nginx, Kafka, Redis)
 
-Every service has its own `Dockerfile`, and `docker-compose.yml` starts the whole system on one machine,
-with **nginx load balancing two API gateway instances**. No cloud accounts are needed: MongoDB,
-RabbitMQ and a fake inbox (MailHog) run as containers too. You need [Docker Desktop](https://www.docker.com/products/docker-desktop/).
+Everything runs on your machine, with **no cloud accounts**: its own MongoDB, RabbitMQ, Kafka, Redis and a fake mail inbox (MailHog). You only need **Docker Desktop**.
 
 ```bash
-npm run docker:up        # = docker compose up --build -d   (first build takes a few minutes)
+docker compose up --build -d     # first build takes ~3-5 minutes
+npm run seed:docker              # optional demo data (demo@tickr.app / Demo@1234)
 ```
 
-| Open | What |
+| Open | URL |
 |---|---|
-| http://localhost:8080 | **The app, through nginx** |
-| http://localhost:8080/health | Health of every service (answered by one of the gateways) |
-| http://localhost:8025 | MailHog: every email the app sends |
-| http://localhost:15672 | RabbitMQ management UI (`guest` / `guest`) |
+| **The app** (through nginx) | http://localhost:8080 |
+| RabbitMQ management | http://localhost:15672 (guest / guest) |
+| Kafka UI (topics, messages, consumer groups) | http://localhost:8090 |
+| MailHog (every email sent) | http://localhost:8025 |
 
-Load demo data into the Docker setup: `SEED_API_URL=http://localhost:8080 npm run seed`
+Stop with `docker compose down` (add `-v` to also delete the data).
 
 ```mermaid
 flowchart LR
-    B[Browser] -->|:8080| N[nginx<br/>load balancer +<br/>React frontend]
-    N -->|round-robin| G1[gateway-1]
-    N -->|round-robin| G2[gateway-2]
-    G1 & G2 --> A[auth] & C[core] & I[invoice] & NO[notification]
-    A & C & I & NO --- M[(MongoDB)]
-    A & C & I & NO -.- R{{RabbitMQ}}
-    NO --> MH[MailHog]
+    B[Browser] -->|:8080| NG[nginx<br/>static app + load balancer]
+    NG -->|round-robin| G1[gateway-1]
+    NG -->|round-robin| G2[gateway-2]
+    G1 & G2 --> AUTH[auth] & INV[invoice] & NOTI[notification] & ACT[activity]
+    G1 & G2 -->|:8002| NG2[nginx<br/>least_conn]
+    INV -->|:8002| NG2
+    NG2 --> C1[core-1] & C2[core-2]
+    INV --- R[(Redis cache)]
+    AUTH & INV -. events .-> MQ{{RabbitMQ}}
+    AUTH & INV -. same events .-> K[[Kafka topic<br/>tickr.activity]]
+    MQ -.-> C1 & C2 & NOTI
+    K -.-> ACT
 ```
 
-**How the load balancer works** (`nginx/nginx.conf`)
-- nginx is the **only container published to the host** (port 8080). Gateways and services are reachable only inside the Docker network, so every request goes through the load balancer.
-- `upstream gateway_pool` lists `gateway1` and `gateway2`. The default algorithm is **round-robin**: requests alternate between them. (`least_conn` or `ip_hash` are one-line alternatives.)
-- **Failover:** `max_fails=3 fail_timeout=30s` takes a failing gateway out of rotation for 30s, and `proxy_next_upstream` retries a failed request on the other gateway (never for POSTs, so nothing is created twice).
-- The gateways are **stateless** (the JWT carries the user), so any gateway can serve any request. That is what makes them safe to load balance.
-- nginx also **serves the built React app**, so the browser talks to a single origin.
+### 10. nginx load balancer
+`nginx/nginx.conf`. nginx is the single front door on port 8080: it serves the built React app and sends `/api` to **two gateway containers** (round-robin). The gateways and the invoice service reach core-service through nginx's internal port 8002, which balances **two core-service containers** (`least_conn`: the copy with fewer active requests). If a copy crashes, nginx marks it failed (`max_fails`, `fail_timeout`) and retries the request on the other copy (`proxy_next_upstream`), so the app keeps working.
 
-**See it working**
+You can **see** the balancing: every response has `x-gateway` (which gateway) and `x-served-by` (which service copy) headers:
 ```bash
-npm run lb:demo          # 10 requests -> prints which gateway answered each one
+for i in 1 2 3 4; do curl -s -D - -o /dev/null http://localhost:8080/healthz | grep -i x-gateway; done
+docker compose stop core-1      # the app keeps working on core-2
 ```
-Every response carries `x-served-by: gateway-1|gateway-2` (set by the gateway) and `X-Upstream` (set by nginx),
-also visible in the browser's DevTools → Network tab. To show failover, stop one gateway and run the demo again:
-```bash
-docker compose stop gateway2   # all traffic now goes to gateway-1, the app keeps working
-docker compose start gateway2
-```
+Both core copies also consume the same RabbitMQ queue, so invoice events are shared between them (**competing consumers**).
 
-Stop everything with `npm run docker:down` (add `-v` to `docker compose down -v` to also delete the database volume).
+### 11. Kafka event log + activity service
+RabbitMQ and Kafka do different jobs:
+- **RabbitMQ = work queue.** Each event triggers a job once (send an email, lock entries) and is then removed.
+- **Kafka = event log.** Events are **kept, in order**. Any number of consumers can read them at their own pace, or replay them from the beginning.
 
-> The live deployment (Render + Vercel) does not use nginx: Render's own load balancer sits in front of each
-> service there. The Docker setup is how the system runs self-hosted, and how the load balancing is demonstrated.
+Every event auth and invoice publish to RabbitMQ is **also** written to the Kafka topic `tickr.activity` (`src/lib/kafka.js`), keyed by user id so one user's events stay in order on one partition. The **activity-service** reads the topic as consumer group `activity-service` and stores a readable line per event (idempotent: unique `eventId`). The dashboard shows it as the **Activity** card. New consumers (analytics, audit) could be added without touching the publishing services.
+
+### 12. Redis cache
+`invoice-service/src/lib/cache.js`. The dashboard's summary, revenue chart and recent invoices are cached per user in one Redis hash (`dash:<userId>`). Any successful change to that user's invoices, or the overdue job, deletes the hash, so numbers are never stale. Responses carry `x-cache: HIT | MISS`.
+
+All three are **optional**: if `REDIS_URL` or `KAFKA_BROKERS` is not set (as on the free Render deployment), that feature switches itself off and the app works as before.
 
 ---
 
@@ -299,7 +305,7 @@ Stop everything with `npm run docker:down` (add `-v` to `docker compose down -v`
 
 > ⚠️ **Render free instances sleep after 15 minutes of inactivity.** About 2 minutes before a demo, open `https://<your-gateway>.onrender.com/health`. It pings and wakes up every service.
 
-**Optional:** see [Run with Docker + nginx load balancer](#run-with-docker--nginx-load-balancer) to run everything in containers behind nginx.
+The live deployment runs without nginx, Kafka and Redis (Render's free plan has no room for them); those run in the [Docker setup](#run-the-full-stack-in-docker-nginx-kafka-redis).
 
 ---
 
@@ -383,6 +389,7 @@ tickr/
 ├── core-service/            # clients, projects, time, locking
 ├── invoice-service/         # invoices, PDF, cron, dashboard
 ├── notification-service/    # emails from events
+├── activity-service/        # activity feed from the Kafka event log
 │   └── src/
 │       ├── index.js         # start-up
 │       ├── config.js        # env vars
@@ -390,10 +397,11 @@ tickr/
 │       ├── models/          # Mongoose schemas
 │       └── routes/ …
 ├── frontend/                # React app
-├── nginx/                   # load balancer: nginx.conf + Dockerfile (also serves the frontend)
-├── scripts/                 # setup-env, install-all, seed, lb-demo
+├── scripts/                 # setup-env, install-all, seed
+├── nginx/                   # nginx.conf (load balancer) + Dockerfile (builds the frontend)
+├── */Dockerfile             # one image per service
 ├── render.yaml              # Render blueprint
-└── docker-compose.yml       # Docker setup: nginx + 2 gateways + services + Mongo/RabbitMQ/MailHog
+└── docker-compose.yml       # full local stack: nginx, 2 gateways, 2 core, Kafka, Redis …
 ```
 The files in `src/lib` are intentionally **copied into each service** rather than shared. Each service is deployed on its own, so it cannot import from a sibling folder.
 

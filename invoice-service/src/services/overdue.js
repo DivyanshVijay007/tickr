@@ -6,6 +6,7 @@ import { Invoice } from '../models/Invoice.js';
 import { publishInvoiceEvent } from './events.js';
 import { logger } from '../lib/logger.js';
 import { config } from '../config.js';
+import { invalidateDashboard } from '../lib/cache.js';
 
 export async function runOverdueCheck(extraFilter = {}) {
   const now = new Date();
@@ -18,6 +19,7 @@ export async function runOverdueCheck(extraFilter = {}) {
     const invoice = await Invoice.findOneAndUpdate({ _id, status: 'sent' }, { $set: { status: 'overdue', overdueAt: now } }, { new: true });
     if (invoice) {
       publishInvoiceEvent('invoice.overdue', invoice);
+      invalidateDashboard(invoice.userId);
       marked++;
     }
   }

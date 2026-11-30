@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { format, subDays, startOfDay, endOfDay, parse } from 'date-fns';
-import { Wallet, CheckCircle2, Hourglass, AlertTriangle, Plus, Clock, FileText } from 'lucide-react';
+import { Wallet, CheckCircle2, Hourglass, AlertTriangle, Plus, Clock, FileText, Activity as ActivityIcon } from 'lucide-react';
+import { formatDistanceToNow } from 'date-fns';
 import toast from 'react-hot-toast';
 import { api, errMsg } from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -60,6 +61,9 @@ export default function Dashboard() {
   const { version } = useTimer();
   const navigate = useNavigate();
   const [data, setData] = useState(null);
+  // Activity feed (Kafka -> activity-service). Only exists in the Docker setup;
+  // on the live site the endpoint is absent, so the card is simply hidden.
+  const [activity, setActivity] = useState(null);
 
   useEffect(() => {
     const to = endOfDay(new Date());
@@ -79,6 +83,13 @@ export default function Dashboard() {
         setData({ summary: s.data, revenue: r.data, recent: rec.data, time: t.data, perDay });
       })
       .catch((err) => toast.error(errMsg(err, 'Could not load the dashboard')));
+  }, [version]);
+
+  useEffect(() => {
+    api
+      .get('/activity', { params: { limit: 8 } })
+      .then((r) => setActivity(r.data))
+      .catch(() => setActivity(null));
   }, [version]);
 
   if (!data) {
@@ -208,6 +219,43 @@ export default function Dashboard() {
           </div>
         )}
       </Card>
+
+      {activity && <ActivityFeed items={activity} />}
     </>
+  );
+}
+
+const ACTIVITY_DOT = {
+  'invoice.paid': 'bg-emerald-500',
+  'invoice.overdue': 'bg-red-500',
+  'invoice.sent': 'bg-indigo-500',
+  'invoice.created': 'bg-gray-400',
+  'invoice.deleted': 'bg-gray-300',
+  'user.registered': 'bg-amber-500',
+};
+
+function ActivityFeed({ items }) {
+  return (
+    <Card className="mt-6">
+      <div className="flex items-center justify-between border-b border-gray-100 px-5 py-4">
+        <h2 className="flex items-center gap-2 font-semibold text-gray-900">
+          <ActivityIcon className="h-4 w-4 text-indigo-600" /> Activity
+        </h2>
+        <span className="text-xs text-gray-500">Streamed from Kafka</span>
+      </div>
+      {items.length === 0 ? (
+        <p className="px-5 py-6 text-sm text-gray-500">No activity yet. Create or send an invoice and it will show up here.</p>
+      ) : (
+        <ul className="divide-y divide-gray-100">
+          {items.map((a) => (
+            <li key={a._id} className="flex items-center gap-3 px-5 py-3 text-sm">
+              <span className={`h-2 w-2 shrink-0 rounded-full ${ACTIVITY_DOT[a.type] || 'bg-gray-400'}`} />
+              <span className="flex-1 text-gray-800">{a.title}</span>
+              <span className="shrink-0 text-xs text-gray-500">{formatDistanceToNow(new Date(a.occurredAt), { addSuffix: true })}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 }

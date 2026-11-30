@@ -10,9 +10,21 @@ import { computeTotals, lineItemsFromEntries, addDays, round2 } from '../service
 import { publishInvoiceEvent, publicPdfUrl } from '../services/events.js';
 import { streamInvoicePdf } from '../services/pdf.js';
 import { runOverdueCheck } from '../services/overdue.js';
+import { invalidateDashboard } from '../lib/cache.js';
 
 const router = Router();
 router.use(['/invoices', '/dashboard'], requireUser);
+
+// Redis cache: once a create/update/send/pay/delete succeeds, the user's
+// cached dashboard is out of date, so drop it.
+router.use('/invoices', (req, res, next) => {
+  if (req.method !== 'GET') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) invalidateDashboard(req.userId);
+    });
+  }
+  next();
+});
 
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

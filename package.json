@@ -9,10 +9,10 @@
     "install:all": "node scripts/install-all.js",
     "dev": "concurrently -k -n gateway,auth,core,invoice,notify,web -c magenta,blue,green,yellow,cyan,white \"npm run dev --prefix gateway\" \"npm run dev --prefix auth-service\" \"npm run dev --prefix core-service\" \"npm run dev --prefix invoice-service\" \"npm run dev --prefix notification-service\" \"npm run dev --prefix frontend\"",
     "seed": "node scripts/seed.js",
+    "seed:docker": "SEED_API_URL=http://localhost:8080 node scripts/seed.js",
     "docker:up": "docker compose up --build -d",
     "docker:down": "docker compose down",
-    "docker:logs": "docker compose logs -f nginx gateway1 gateway2",
-    "lb:demo": "node scripts/lb-demo.js"
+    "docker:logs": "docker compose logs -f --tail=50"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"
