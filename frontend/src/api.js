@@ -32,9 +32,25 @@ function shouldRetry(err) {
   return safe && waking && (cfg.__retries || 0) < MAX_RETRIES;
 }
 
-/** Wakes the gateway and (through its /health) all services in parallel. */
+// Render only wakes a sleeping free service for traffic from OUTSIDE Render;
+// requests from the gateway do not wake the services behind it. So the
+// browser pings every service directly. VITE_SERVICE_URLS can list them;
+// by default they are derived from the gateway URL (tickr-gateway -> tickr-auth ...).
+const SERVICE_URLS = (import.meta.env.VITE_SERVICE_URLS || '')
+  .split(',')
+  .map((s) => s.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+function serviceUrls() {
+  if (SERVICE_URLS.length) return SERVICE_URLS;
+  if (!API_URL.includes('-gateway.')) return []; // local dev: nothing sleeps
+  return ['auth', 'core', 'invoice', 'notification'].map((name) => API_URL.replace('-gateway.', `-${name}.`));
+}
+
+/** Wakes the gateway and every service at the same time (fire and forget). */
 export function wakeServer() {
-  fetch(`${API_URL}/health`).catch(() => {});
+  for (const url of [API_URL, ...serviceUrls()]) {
+    fetch(`${url}/health`, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+  }
 }
 
 // Token expired or invalid -> back to login
@@ -46,6 +62,7 @@ api.interceptors.response.use(
   async (err) => {
     if (shouldRetry(err)) {
       err.config.__retries = (err.config.__retries || 0) + 1;
+      if (err.config.__retries === 1) wakeServer(); // page was open long enough for services to fall asleep
       toast.loading('Waking up the server, this can take up to a minute...', { id: WAKE_TOAST_ID });
       await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
       return api.request(err.config);
