@@ -12,7 +12,8 @@
     "seed:docker": "SEED_API_URL=http://localhost:8080 node scripts/seed.js",
     "docker:up": "docker compose up --build -d",
     "docker:down": "docker compose down",
-    "docker:logs": "docker compose logs -f --tail=50"
+    "docker:logs": "docker compose logs -f --tail=50",
+    "lb:demo": "node scripts/lb-demo.js"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"

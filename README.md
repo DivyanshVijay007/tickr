@@ -253,8 +253,9 @@ flowchart LR
 
 You can **see** the balancing: every response has `x-gateway` (which gateway) and `x-served-by` (which service copy) headers:
 ```bash
-for i in 1 2 3 4; do curl -s -D - -o /dev/null http://localhost:8080/healthz | grep -i x-gateway; done
-docker compose stop core-1      # the app keeps working on core-2
+npm run lb:demo                 # 10 requests: which gateway -> which core copy answered
+docker compose stop core-1      # the app keeps working on core-2 (run lb:demo again)
+docker compose start core-1
 ```
 Both core copies also consume the same RabbitMQ queue, so invoice events are shared between them (**competing consumers**).
 
